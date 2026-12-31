@@ -1,0 +1,61 @@
+name: Temporary Windows RDP via Tailscale (1.5h)
+
+on:
+  workflow_dispatch: # Chỉ chạy thủ công, không tự kích hoạt lại
+
+jobs:
+  windows-rdp:
+    runs-on: windows-latest
+    timeout-minutes: 90 # Giới hạn cứng 1.5 giờ từ GitHub
+
+    steps:
+      - name: Configure RDP and Create Admin User
+        shell: pwsh
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          # Bật Remote Desktop trong registry và tắt Network Level Authentication nếu cần tương thích
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -ErrorAction SilentlyContinue
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+
+          # Tạo tài khoản admin cục bộ riêng cho phiên RDP
+          $Password = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          New-LocalUser -Name "rdpadmin" -Password $Password -FullName "RDP Admin" -Description "Temp RDP User" -AccountNeverExpires
+          Add-LocalGroupMember -Group "Administrators" -Member "rdpadmin"
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "rdpadmin"
+
+      - name: Connect Tailscale
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          # Cài đặt Tailscale qua winget hoặc tải bộ cài chính thức
+          Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile "tailscale.msi"
+          Start-Process msiexec.exe -Wait -ArgumentList "/i tailscale.msi /quiet /norestart TS_UNATTENDEDMODE=always TS_NOLAUNCH=true"
+          Remove-Item "tailscale.msi" -Force
+
+          # Đăng nhập vào tailnet với hostname cố định dễ nhận diện
+          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey="$env:TS_AUTHKEY" --hostname="gha-win-temp" --unattended
+
+          # In ra IP Tailscale để kết nối RDP
+          $tsIp = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
+          Write-Host "=========================================="
+          Write-Host "Tailscale IPv4 : $tsIp"
+          Write-Host "Hostname       : gha-win-temp"
+          Write-Host "Username       : rdpadmin"
+          Write-Host "=========================================="
+
+      - name: Keep VM Alive for 1.5 Hours
+        shell: pwsh
+        run: |
+          Write-Host "VM will stay online for 90 minutes (5400 seconds)..."
+          # Ngủ 85 phút (5100 giây) để trừ hao thời gian cài đặt, tránh bị hủy ngang trước khi dọn dẹp
+          Start-Sleep -Seconds 5100
+          Write-Host "Time is up. Shutting down session."
+
+      - name: Logout Tailscale
+        if: always()
+        shell: pwsh
+        run: |
+          & "C:\Program Files\Tailscale\tailscale.exe" logout
