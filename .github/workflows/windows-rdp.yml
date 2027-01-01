@@ -45,18 +45,34 @@ jobs:
         run: |
           $otpDir = "C:\OfficeToolPlus"
           $otpZip = "$env:TEMP\OfficeToolPlus.zip"
-          $otpUrl = "https://otp.landian.vip/redirect/download.php?type=release&arch=x64"
+          $apiUrl = "https://api.github.com/repos/YerongAI/Office-Tool/releases/latest"
 
           New-Item -ItemType Directory -Path $otpDir -Force | Out-Null
           try {
-            Invoke-WebRequest -Uri $otpUrl -OutFile $otpZip -UseBasicParsing -TimeoutSec 60
-            Expand-Archive -Path $otpZip -DestinationPath $otpDir -Force
-            Remove-Item $otpZip -Force -ErrorAction SilentlyContinue
+            $release = Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "PowerShell" }
+            # Ưu tiên bản có chữ "with_runtime" và đuôi .zip (nếu không có thì lấy bản .zip x64)
+            $asset = $release.assets | Where-Object { $_.name -match "x64" -and $_.name -match "\.zip$" } | Select-Object -First 1
+            if (-not $asset) {
+              $asset = $release.assets | Where-Object { $_.name -match "\.zip$" } | Select-Object -First 1
+            }
 
-            # Tìm đúng file thực thi Office Tool Plus.exe
+            if ($asset) {
+              Write-Host "Dang tai: $($asset.name)..."
+              curl.exe -L -sS "$($asset.browser_download_url)" -o $otpZip
+              Expand-Archive -Path $otpZip -DestinationPath $otpDir -Force
+              Remove-Item $otpZip -Force -ErrorAction SilentlyContinue
+            } else {
+              # Dự phòng: dùng 7z nếu release chỉ có file .7z
+              $asset7z = $release.assets | Where-Object { $_.name -match "x64" -and $_.name -match "\.7z$" } | Select-Object -First 1
+              $otp7z = "$env:TEMP\OfficeToolPlus.7z"
+              Write-Host "Dang tai: $($asset7z.name)..."
+              curl.exe -L -sS "$($asset7z.browser_download_url)" -o $otp7z
+              & 7z x $otp7z "-o$otpDir" -y | Out-Null
+              Remove-Item $otp7z -Force -ErrorAction SilentlyContinue
+            }
+
             $exePath = Get-ChildItem -Path $otpDir -Filter "Office Tool Plus.exe" -Recurse | Select-Object -First 1 -ExpandProperty FullName
             if ($exePath) {
-              # Tạo shortcut ngay trên màn hình Desktop của mọi user
               $WshShell = New-Object -ComObject WScript.Shell
               $Shortcut = $WshShell.CreateShortcut("$env:PUBLIC\Desktop\Office Tool Plus.lnk")
               $Shortcut.TargetPath = $exePath
@@ -67,7 +83,7 @@ jobs:
               Write-Warning "Da giai nen nhung khong tim thay Office Tool Plus.exe"
             }
           } catch {
-            Write-Warning "Khong the tai tu dong Office Tool Plus: $($_.Exception.Message). Ban co the mo Edge tai tai https://otp.landian.vip"
+            Write-Warning "Loi tai OTP: $($_.Exception.Message)"
           }
 
       - name: Keep VM Alive for 2 Hours
