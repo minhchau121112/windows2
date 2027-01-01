@@ -1,4 +1,4 @@
-name: Temporary Windows RDP + Office Tool Plus (2h)
+name: Temporary Windows RDP + OTP + WSL Guacamole (2h)
 
 on:
   workflow_dispatch: # Chỉ chạy thủ công, không tự kích hoạt lại
@@ -22,7 +22,7 @@ jobs:
           Add-LocalGroupMember -Group "Administrators" -Member "rdpadmin"
           Add-LocalGroupMember -Group "Remote Desktop Users" -Member "rdpadmin"
 
-      - name: Connect Tailscale
+      - name: Connect Tailscale (Windows)
         shell: pwsh
         env:
           TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
@@ -35,34 +35,32 @@ jobs:
 
           $tsIp = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
           Write-Host "=========================================="
-          Write-Host "Tailscale IPv4 : $tsIp"
-          Write-Host "Hostname       : gha-win-otp"
-          Write-Host "Username       : rdpadmin"
+          Write-Host "Windows Tailscale IPv4 : $tsIp"
+          Write-Host "Windows Hostname       : gha-win-otp"
+          Write-Host "RDP Username           : rdpadmin"
           Write-Host "=========================================="
 
       - name: Download and Setup Office Tool Plus
         shell: pwsh
         run: |
           $otpDir = "C:\OfficeToolPlus"
-          $otpZip = "$env:TEMP\OfficeToolPlus.zip"
           $apiUrl = "https://api.github.com/repos/YerongAI/Office-Tool/releases/latest"
 
           New-Item -ItemType Directory -Path $otpDir -Force | Out-Null
           try {
             $release = Invoke-RestMethod -Uri $apiUrl -Headers @{ "User-Agent" = "PowerShell" }
-            # Ưu tiên bản có chữ "with_runtime" và đuôi .zip (nếu không có thì lấy bản .zip x64)
             $asset = $release.assets | Where-Object { $_.name -match "x64" -and $_.name -match "\.zip$" } | Select-Object -First 1
             if (-not $asset) {
               $asset = $release.assets | Where-Object { $_.name -match "\.zip$" } | Select-Object -First 1
             }
 
             if ($asset) {
+              $otpZip = "$env:TEMP\OfficeToolPlus.zip"
               Write-Host "Dang tai: $($asset.name)..."
               curl.exe -L -sS "$($asset.browser_download_url)" -o $otpZip
               Expand-Archive -Path $otpZip -DestinationPath $otpDir -Force
               Remove-Item $otpZip -Force -ErrorAction SilentlyContinue
             } else {
-              # Dự phòng: dùng 7z nếu release chỉ có file .7z
               $asset7z = $release.assets | Where-Object { $_.name -match "x64" -and $_.name -match "\.7z$" } | Select-Object -First 1
               $otp7z = "$env:TEMP\OfficeToolPlus.7z"
               Write-Host "Dang tai: $($asset7z.name)..."
@@ -86,15 +84,117 @@ jobs:
             Write-Warning "Loi tai OTP: $($_.Exception.Message)"
           }
 
-      - name: Keep VM Alive for 2 Hours
+      - name: Setup WSL2 + Docker Engine + Tailscale + Apache Guacamole
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          # Kiểm tra WSL có sẵn trên runner
+          wsl --status
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "WSL khong kha dung tren runner nay (co the do nested virtualization tat). Van giu nguyen RDP + OTP."
+            exit 0
+          }
+
+          # Cài đặt Ubuntu (không tự launch interactive)
+          wsl --install -d Ubuntu --no-launch
+
+          # Bật systemd và cài Docker Engine + Tailscale + Guacamole trong WSL
+          $setupScript = @'
+          set -e
+
+          # Bật systemd cho WSL
+          tee /etc/wsl.conf > /dev/null << 'EOF'
+          [boot]
+          systemd=true
+          EOF
+
+          # Gỡ gói xung đột nếu có và cài Docker Engine
+          for pkg in docker.io docker-doc docker-compose docker-compose-v2 podman-docker containerd runc; do
+            apt-get remove -y "$pkg" 2>/dev/null || true
+          done
+          curl -fsSL https://get.docker.com | sh
+          systemctl enable --now docker || service docker start
+
+          # Cài và kết nối Tailscale trong WSL bằng chung TS_AUTHKEY
+          curl -fsSL https://tailscale.com/install.sh | sh
+          systemctl enable --now tailscaled || true
+          tailscale up --authkey="$TS_AUTHKEY" --hostname="wsl-guac" --unattended
+
+          # Khởi tạo schema database và docker-compose cho Apache Guacamole
+          mkdir -p /root/guacamole/init
+          cd /root/guacamole
+          docker run --rm guacamole/guacamole /opt/guacamole/bin/initdb.sh --postgresql > ./init/initdb.sql
+
+          cat << 'EOF' > /root/guacamole/docker-compose.yml
+          services:
+            guacd:
+              image: guacamole/guacd:latest
+              container_name: guacd
+              restart: unless-stopped
+
+            postgres:
+              image: postgres:16-alpine
+              container_name: guac-postgres
+              restart: unless-stopped
+              environment:
+                POSTGRES_DB: guacamole_db
+                POSTGRES_USER: guacamole_user
+                POSTGRES_PASSWORD: ${GUAC_DB_PASS}
+              volumes:
+                - ./init:/docker-entrypoint-initdb.d:ro
+                - pgdata:/var/lib/postgresql/data
+
+            guacamole:
+              image: guacamole/guacamole:latest
+              container_name: guacamole
+              restart: unless-stopped
+              depends_on:
+                - guacd
+                - postgres
+              ports:
+                - "8080:8080"
+              environment:
+                GUACD_HOSTNAME: guacd
+                POSTGRESQL_HOSTNAME: postgres
+                POSTGRESQL_DATABASE: guacamole_db
+                POSTGRESQL_USERNAME: guacamole_user
+                POSTGRESQL_PASSWORD: ${GUAC_DB_PASS}
+
+          volumes:
+            pgdata:
+          EOF
+
+          GUAC_DB_PASS="$RDP_PASSWORD" docker compose up -d
+          WSL_TS_IP=$(tailscale ip -4)
+          echo "=========================================="
+          echo "WSL Tailscale IPv4 : ${WSL_TS_IP}"
+          echo "Guacamole Web URL  : http://${WSL_TS_IP}:8080/guacamole/"
+          echo "Guacamole Local URL: http://localhost:8080/guacamole/"
+          echo "Default Login      : guacadmin / guacadmin"
+          echo "=========================================="
+          '@
+
+          $scriptPath = "$env:TEMP\setup_wsl_guac.sh"
+          Set-Content -Path $scriptPath -Value ($setupScript -replace "`r`n", "`n") -NoNewline -Encoding UTF8
+
+          # Khởi động lại WSL một nhịp để systemd có hiệu lực rồi chạy script
+          wsl -d Ubuntu -u root -- env TS_AUTHKEY="$env:TS_AUTHKEY" RDP_PASSWORD="$env:RDP_PASSWORD" bash /mnt/c/Users/runneradmin/AppData/Local/Temp/setup_wsl_guac.sh || \
+          wsl -d Ubuntu -u root -- env TS_AUTHKEY="$env:TS_AUTHKEY" RDP_PASSWORD="$env:RDP_PASSWORD" bash -c "$(Get-Content $scriptPath -Raw)"
+
+          Remove-Item $scriptPath -Force -ErrorAction SilentlyContinue
+
+      - name: Keep VM Alive (~1h50m)
         shell: pwsh
         run: |
-          Write-Host "VM se hoat dong trong ~2 gio (ngu 115 phut de tru hao thoi gian cai dat)..."
-          Start-Sleep -Seconds 6900
-          Write-Host "Het 2 gio. Dang tat phien VM."
+          Write-Host "VM se hoat dong trong ~110 phut (tru hao thoi gian cai dat)..."
+          Start-Sleep -Seconds 6600
+          Write-Host "Het gio. Dang tat phien VM."
 
-      - name: Logout Tailscale
+      - name: Logout Tailscale (Windows + WSL)
         if: always()
         shell: pwsh
         run: |
-          & "C:\Program Files\Tailscale\tailscale.exe" logout
+          wsl -d Ubuntu -u root -- tailscale logout 2>$null || true
+          & "C:\Program Files\Tailscale\tailscale.exe" logout 2>$null || true
