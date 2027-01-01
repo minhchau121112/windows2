@@ -188,7 +188,12 @@ jobs:
       - name: Keep VM Alive (~1h50m)
         shell: pwsh
         run: |
-          Write-Host "VM se hoat dong trong ~110 phut (tru hao thoi gian cai dat)..."
+          Write-Host "Mo port 8080 tren Windows Firewall..."
+          New-NetFirewallRule -DisplayName "Guacamole 8080" -Direction Inbound -LocalPort 8080 -Protocol TCP -Action Allow -ErrorAction SilentlyContinue | Out-Null
+
+          Write-Host "Giu WSL2, Docker va Tailscale luon hoat dong trong ~110 phut..."
+          Start-Process wsl.exe -ArgumentList "-d Ubuntu -u root -- sleep 6600" -WindowStyle Hidden
+
           Start-Sleep -Seconds 6600
           Write-Host "Het gio. Dang tat phien VM."
 
