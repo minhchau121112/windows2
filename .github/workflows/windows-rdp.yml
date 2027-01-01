@@ -100,7 +100,7 @@ jobs:
           # Cài đặt Ubuntu (không tự launch interactive)
           wsl --install -d Ubuntu --no-launch
 
-          # Bật systemd và cài Docker Engine + Tailscale + Guacamole trong WSL
+          # Script cài Docker Engine + Tailscale + Apache Guacamole trong WSL
           $setupScript = @'
           set -e
 
@@ -117,10 +117,10 @@ jobs:
           curl -fsSL https://get.docker.com | sh
           systemctl enable --now docker || service docker start
 
-          # Cài và kết nối Tailscale trong WSL bằng chung TS_AUTHKEY
+          # Cài và kết nối Tailscale trong WSL (không có cờ --unattended trên Linux)
           curl -fsSL https://tailscale.com/install.sh | sh
           systemctl enable --now tailscaled || true
-          tailscale up --authkey="$TS_AUTHKEY" --hostname="wsl-guac" --unattended
+          tailscale up --auth-key="$TS_AUTHKEY" --hostname="wsl-guac"
 
           # Khởi tạo schema database và docker-compose cho Apache Guacamole
           mkdir -p /root/guacamole/init
@@ -179,9 +179,9 @@ jobs:
           $scriptPath = "$env:TEMP\setup_wsl_guac.sh"
           Set-Content -Path $scriptPath -Value ($setupScript -replace "`r`n", "`n") -NoNewline -Encoding UTF8
 
-          # Khởi động lại WSL một nhịp để systemd có hiệu lực rồi chạy script
-          wsl -d Ubuntu -u root -- env TS_AUTHKEY="$env:TS_AUTHKEY" RDP_PASSWORD="$env:RDP_PASSWORD" bash /mnt/c/Users/runneradmin/AppData/Local/Temp/setup_wsl_guac.sh || \
-          wsl -d Ubuntu -u root -- env TS_AUTHKEY="$env:TS_AUTHKEY" RDP_PASSWORD="$env:RDP_PASSWORD" bash -c "$(Get-Content $scriptPath -Raw)"
+          # Chuyển đường dẫn Windows sang đường dẫn /mnt/... cho WSL và chạy trực tiếp
+          $wslPath = ($scriptPath -replace '\\', '/') -replace '^([A-Za-z]):', { '/mnt/' + $_.Groups[1].Value.ToLower() }
+          wsl -d Ubuntu -u root -- env TS_AUTHKEY="$env:TS_AUTHKEY" RDP_PASSWORD="$env:RDP_PASSWORD" bash "$wslPath"
 
           Remove-Item $scriptPath -Force -ErrorAction SilentlyContinue
 
@@ -196,5 +196,5 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          wsl -d Ubuntu -u root -- tailscale logout 2>$null || true
-          & "C:\Program Files\Tailscale\tailscale.exe" logout 2>$null || true
+          wsl -d Ubuntu -u root -- tailscale logout 2>$null
+          & "C:\Program Files\Tailscale\tailscale.exe" logout 2>$null
